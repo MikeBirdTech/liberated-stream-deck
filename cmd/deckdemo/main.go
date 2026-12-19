@@ -270,8 +270,13 @@ func runDemo(ctx context.Context, state *demoState, env demoEnv) error {
 		}
 		if setupErr == nil {
 			state.stripOutput.startConnection()
-			state.visuals().Attach(deck)
+			state.attachVisuals(deck)
 			setupErr = restoreDemo(deck, state, info.Model)
+		}
+		if setupErr == nil && state.bridge {
+			// restoreDemo only hands bridge-mode keys to the scheduler. Setup
+			// is not done until they are on the device.
+			setupErr = state.awaitKeysPainted(ctx)
 		}
 		if setupErr == nil {
 			// the controller-owned boot frame: upload on revision change (non-fatal).
@@ -280,13 +285,19 @@ func runDemo(ctx context.Context, state *demoState, env demoEnv) error {
 			}
 		}
 		if setupErr != nil {
-			setupFailures++
+			// Only a failed transfer says anything about the deck. A request
+			// the device layer refused before sending it is retried without
+			// counting toward stuck: resting cannot fix it.
+			deviceFault := errors.Is(setupErr, streamdeck.ErrIO)
+			if deviceFault {
+				setupFailures++
+			}
 			log.Printf("device setup failed retry=%s error=%q", retryInterval, setupErr)
 			state.visuals().Detach()
 			if closeErr := deck.Close(); closeErr != nil {
 				log.Printf("device close error=%q", closeErr)
 			}
-			if setupFailures >= env.stuckAfter {
+			if deviceFault && setupFailures >= env.stuckAfter {
 				switch restStuckDeck(ctx, env, &status, setupFailures, rests, setupErr) {
 				case restInterrupted:
 					log.Print("device shutdown reason=interrupt")
@@ -325,7 +336,12 @@ func runDemo(ctx context.Context, state *demoState, env demoEnv) error {
 			log.Printf("output restored keys=1-%d key-size=%dx%d brightness=%d", info.Model.KeyCount(), width, height, state.brightness)
 		}
 
+		// "connected" is reported once per connection. A controller that did
+		// not accept it would keep its last "stuck" or "unavailable", so it is
+		// offered again on the heartbeat until it is accepted.
+		stopRedelivery := status.redeliver(ctx)
 		connectionErr := runConnected(ctx, deck, state, info.Model, env.fetchDemo)
+		stopRedelivery()
 		// Stop the scheduler's writes before anything else touches the keys
 		// or the handle is closed; programs survive for the next connection.
 		state.visuals().Detach()
@@ -648,9 +664,7 @@ func applyRemoteDemo(state *demoState, demo remoteDemo) error {
 			// stale frames from an earlier response.
 			state.background = nil
 		}
-		if demo.Presentation.Brightness > 0 {
-			state.brightness = demo.Presentation.Brightness
-		}
+		state.brightness = controllerBrightness(state.brightness, demo.Presentation.Brightness)
 		return nil
 	}
 	// revision < 2 or missing bridge fields: keep the classic rev-1 demo.
@@ -660,13 +674,22 @@ func applyRemoteDemo(state *demoState, demo remoteDemo) error {
 	state.activeStrip = nil
 	state.background = nil
 	state.pollMS = 0
-	if demo.Presentation.Brightness > 0 {
-		state.brightness = demo.Presentation.Brightness
-	}
+	state.brightness = controllerBrightness(state.brightness, demo.Presentation.Brightness)
 	state.remoteTheme = demo.Presentation.Theme
 	state.remoteTitle = demo.Presentation.Title
 	state.remoteMessage = demo.Presentation.Message
 	return nil
+}
+
+// controllerBrightness is the backlight level after a controller response.
+// Zero or less means the controller did not ask for one, so the current level
+// stays. A value above 100 is held at 100: the device layer rejects it, and
+// every setup would fail until the controller sent a different value.
+func controllerBrightness(current, requested int) int {
+	if requested <= 0 {
+		return current
+	}
+	return min(requested, 100)
 }
 
 func isBridgeDemo(demo remoteDemo) bool {

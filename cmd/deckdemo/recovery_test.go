@@ -7,15 +7,20 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MikeBirdTech/liberated-stream-deck/internal/streamdeck"
 )
 
-// statusLog records every device status the client reports.
+// statusLog records every device status the client reports. While err is set
+// the controller refuses the report; accepted lists the ones it took.
 type statusLog struct {
 	mu       sync.Mutex
 	statuses []deviceStatus
+	accepted []string
 	err      error
 }
 
@@ -23,7 +28,22 @@ func (l *statusLog) report(_ context.Context, status deviceStatus) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.statuses = append(l.statuses, status)
+	if l.err == nil {
+		l.accepted = append(l.accepted, status.Device)
+	}
 	return l.err
+}
+
+func (l *statusLog) setErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
+}
+
+func (l *statusLog) acceptedDevices() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.accepted...)
 }
 
 func (l *statusLog) devices() []string {
@@ -47,11 +67,26 @@ func (l *statusLog) first(device string) (deviceStatus, bool) {
 	return deviceStatus{}, false
 }
 
+// ioFailure is a failed transfer, as the device layer reports one.
+type ioFailure string
+
+func (e ioFailure) Error() string        { return string(e) }
+func (e ioFailure) Is(target error) bool { return target == streamdeck.ErrIO }
+
 // stuckDeck opens and identifies itself but rejects every write.
 func stuckDeck() *fakeDemoDeck {
 	deck := newFakeDemoDeck()
-	deck.brightnessErr = errors.New("I/O Timeout")
+	deck.brightnessErr = ioFailure("I/O Timeout")
 	return deck
+}
+
+// bridgeDemo is a minimal controller answer that selects bridge mode.
+func bridgeDemo(brightness int) remoteDemo {
+	demo := remoteDemo{Revision: 3, PollMS: 5000}
+	demo.Presentation.Brightness = brightness
+	demo.Key = &remoteKey{Index: 0, Label: "Volume", State: "ready", BG: "#55764A", FG: "#F6F5EE"}
+	demo.Strip = &remoteStrip{Page: 0, Pages: 1, Title: "Audio", Lines: []string{"System volume 42%"}}
+	return demo
 }
 
 // identitySource is a deck identity that a test can change mid-run.
@@ -184,6 +219,205 @@ func TestRunDemoRetriesBriefSetupFailuresWithoutResting(t *testing.T) {
 	}
 }
 
+func TestRunDemoDoesNotRestForSetupErrorsTheDeckDidNotCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The device layer refuses the request before anything reaches the deck.
+	refused := func() (demoDeck, error) {
+		deck := newFakeDemoDeck()
+		deck.brightnessErr = errors.New("brightness 150 out of range 0..100")
+		return deck, nil
+	}
+	healthy := newFakeDemoDeck()
+	healthy.onStripImage = cancel
+	const refusals = 8
+	opens := 0
+	open := func() (demoDeck, error) {
+		opens++
+		if opens <= refusals {
+			return refused()
+		}
+		return healthy, nil
+	}
+	statuses := &statusLog{}
+	done := make(chan error, 1)
+	go func() {
+		done <- runDemo(ctx, &demoState{brightness: 50}, demoEnv{
+			open:          open,
+			retryInterval: time.Millisecond,
+			report:        statuses.report,
+			stuckAfter:    3,
+			restSchedule:  []time.Duration{time.Hour},
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runDemo: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no working setup after 3s: reported devices = %v", statuses.devices())
+	}
+	if opens != refusals+1 {
+		t.Fatalf("opens = %d, want %d retries and then the working setup", opens, refusals)
+	}
+	if got := statuses.devices(); len(got) != 1 || got[0] != deviceConnected {
+		t.Fatalf("reported devices = %v, want only connected", got)
+	}
+}
+
+func TestRunDemoHoldsControllerBrightnessAtDeviceMaximum(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	deck := newFakeDemoDeck()
+	deck.onStripImage = cancel
+	open := func() (demoDeck, error) { return deck, nil }
+	fetch := func(context.Context) (remoteDemo, error) { return bridgeDemo(150), nil }
+	state := &demoState{brightness: 50}
+	if err := runDemo(ctx, state, demoEnv{open: open, fetchDemo: fetch, retryInterval: time.Millisecond}); err != nil {
+		t.Fatalf("runDemo: %v", err)
+	}
+	if len(deck.brightnessCalls) == 0 || deck.brightnessCalls[0] != 100 {
+		t.Fatalf("brightness sent to the deck = %v, want 100 first", deck.brightnessCalls)
+	}
+}
+
+func TestControllerBrightness(t *testing.T) {
+	for _, test := range []struct{ requested, want int }{
+		{requested: 0, want: 50},  // not set: keep the current level
+		{requested: -5, want: 50}, // not a level: keep the current level
+		{requested: 1, want: 1},
+		{requested: 100, want: 100},
+		{requested: 150, want: 100},
+	} {
+		for _, mode := range []string{"bridge", "rev1"} {
+			demo := remoteDemo{}
+			if mode == "bridge" {
+				demo = bridgeDemo(0)
+			}
+			demo.Presentation.Brightness = test.requested
+			state := &demoState{brightness: 50}
+			if err := applyRemoteDemo(state, demo); err != nil {
+				t.Fatalf("applyRemoteDemo: %v", err)
+			}
+			if state.brightness != test.want {
+				t.Fatalf("%s brightness for a requested %d = %d, want %d", mode, test.requested, state.brightness, test.want)
+			}
+		}
+	}
+}
+
+func TestRunDemoTreatsRejectedKeyWritesAsStuck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Brightness and the strip are accepted; every key image is rejected. In
+	// bridge mode the keys are written by the scheduler, after restoreDemo.
+	var mu sync.Mutex
+	var decks []*fakeDemoDeck
+	open := func() (demoDeck, error) {
+		deck := newFakeDemoDeck()
+		deck.keyImageErr = ioFailure("I/O Timeout")
+		mu.Lock()
+		decks = append(decks, deck)
+		mu.Unlock()
+		return deck, nil
+	}
+	statuses := &statusLog{}
+	done := make(chan error, 1)
+	go func() {
+		done <- runDemo(ctx, &demoState{brightness: 50}, demoEnv{
+			open:          open,
+			fetchDemo:     func(context.Context) (remoteDemo, error) { return bridgeDemo(65), nil },
+			retryInterval: time.Millisecond,
+			report:        statuses.report,
+			stuckAfter:    3,
+			restSchedule:  []time.Duration{time.Hour},
+		})
+	}()
+
+	waitUntil(t, "stuck report", func() bool { _, ok := statuses.first(deviceStuck); return ok })
+	stuck, _ := statuses.first(deviceStuck)
+	if stuck.Failures != 3 || !strings.HasPrefix(stuck.Detail, "render key ") || !strings.HasSuffix(stuck.Detail, ": I/O Timeout") {
+		t.Fatalf("stuck report = %+v, want 3 failures and the key write error", stuck)
+	}
+	// The rest must leave the deck alone.
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	opened := len(decks)
+	mu.Unlock()
+	if opened != 3 {
+		t.Fatalf("opens = %d, want the 3 that failed", opened)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runDemo: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runDemo did not stop")
+	}
+	for _, device := range statuses.devices() {
+		if device == deviceConnected {
+			t.Fatalf("reported devices = %v: a deck that rejects key writes was reported as connected", statuses.devices())
+		}
+	}
+}
+
+func TestRunDemoRedeliversConnectedUntilControllerAcceptsIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	deck := newFakeDemoDeck()
+	open := func() (demoDeck, error) { return deck, nil }
+	// The controller is down when the deck connects.
+	statuses := &statusLog{err: errors.New("connection refused")}
+	done := make(chan error, 1)
+	go func() {
+		done <- runDemo(ctx, &demoState{brightness: 50}, demoEnv{
+			open:          open,
+			retryInterval: time.Millisecond,
+			report:        statuses.report,
+			heartbeat:     10 * time.Millisecond,
+		})
+	}()
+
+	// It stays down across several heartbeats; the deck stays connected.
+	waitUntil(t, "connected retries", func() bool { return len(statuses.devices()) >= 3 })
+	if got := statuses.acceptedDevices(); len(got) != 0 {
+		t.Fatalf("accepted reports while the controller was down = %v", got)
+	}
+	statuses.setErr(nil)
+	waitUntil(t, "connected report accepted", func() bool { return len(statuses.acceptedDevices()) == 1 })
+
+	// Once accepted it is not sent again: the periodic GET is the heartbeat.
+	attempts := len(statuses.devices())
+	time.Sleep(50 * time.Millisecond)
+	if got := len(statuses.devices()); got != attempts {
+		t.Fatalf("connected was reported %d more times after it was accepted", got-attempts)
+	}
+	for _, device := range statuses.devices() {
+		if device != deviceConnected {
+			t.Fatalf("reported devices = %v, want only connected", statuses.devices())
+		}
+	}
+	if deck.closeCalls != 0 {
+		t.Fatal("the connection was dropped while the report was retried")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runDemo: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runDemo did not stop")
+	}
+}
+
 func TestRestStuckDeckFollowsScheduleAndProbes(t *testing.T) {
 	env := demoEnv{
 		retryInterval: time.Millisecond,
@@ -272,9 +506,7 @@ func TestStatusReporterRetriesFailedDeliveryOnHeartbeatOnly(t *testing.T) {
 		t.Fatal("failed delivery was not remembered")
 	}
 
-	statuses.mu.Lock()
-	statuses.err = nil
-	statuses.mu.Unlock()
+	statuses.setErr(nil)
 	reporter.attemptedAt = time.Now().Add(-2 * time.Hour)
 	reporter.update(ctx, deviceStatus{Device: deviceStuck})
 	if got := statuses.devices(); len(got) != 2 || reporter.failing {
@@ -285,6 +517,63 @@ func TestStatusReporterRetriesFailedDeliveryOnHeartbeatOnly(t *testing.T) {
 func TestStatusReporterWithoutControllerIsSilent(t *testing.T) {
 	reporter := &statusReporter{}
 	reporter.update(context.Background(), deviceStatus{Device: deviceStuck})
+	reporter.redeliver(context.Background())()
+}
+
+func TestStatusReporterRedeliversOncePerHeartbeatUntilAccepted(t *testing.T) {
+	statuses := &statusLog{}
+	reporter := &statusReporter{report: statuses.report, heartbeat: 40 * time.Millisecond}
+	ctx := context.Background()
+
+	// The controller hears "stuck", then is down when the deck recovers.
+	reporter.update(ctx, deviceStatus{Device: deviceStuck, Detail: "I/O Timeout", Failures: 5})
+	statuses.setErr(errors.New("connection refused"))
+	started := time.Now()
+	reporter.update(ctx, deviceStatus{Device: deviceConnected})
+	// A reconnect inside the heartbeat is not a second attempt.
+	reporter.update(ctx, deviceStatus{Device: deviceConnected})
+	if got := statuses.devices(); len(got) != 2 {
+		t.Fatalf("attempts = %v, want stuck and one connected", got)
+	}
+
+	stop := reporter.redeliver(ctx)
+	waitUntil(t, "first retry", func() bool { return len(statuses.devices()) >= 3 })
+	if waited := time.Since(started); waited < reporter.heartbeat {
+		t.Fatalf("retried after %s, want no sooner than the %s heartbeat", waited, reporter.heartbeat)
+	}
+	statuses.setErr(nil)
+	waitUntil(t, "connected accepted", func() bool {
+		got := statuses.acceptedDevices()
+		return len(got) == 2 && got[1] == deviceConnected
+	})
+	stop()
+	if reporter.delivered != deviceConnected || reporter.failing {
+		t.Fatalf("after delivery: delivered=%q failing=%t", reporter.delivered, reporter.failing)
+	}
+
+	// Nothing is left to deliver, so there is nothing to retry.
+	attempts := len(statuses.devices())
+	stop = reporter.redeliver(ctx)
+	time.Sleep(3 * reporter.heartbeat)
+	stop()
+	if got := len(statuses.devices()); got != attempts {
+		t.Fatalf("an accepted status was sent %d more times", got-attempts)
+	}
+}
+
+func TestStatusReporterRedeliverStopsWhenAsked(t *testing.T) {
+	statuses := &statusLog{err: errors.New("connection refused")}
+	reporter := &statusReporter{report: statuses.report, heartbeat: 5 * time.Millisecond}
+	reporter.update(context.Background(), deviceStatus{Device: deviceConnected})
+
+	stop := reporter.redeliver(context.Background())
+	waitUntil(t, "a retry", func() bool { return len(statuses.devices()) >= 2 })
+	stop()
+	attempts := len(statuses.devices())
+	time.Sleep(30 * time.Millisecond)
+	if got := len(statuses.devices()); got != attempts {
+		t.Fatalf("%d attempts after stop", got-attempts)
+	}
 }
 
 func TestPostDeviceStatus(t *testing.T) {

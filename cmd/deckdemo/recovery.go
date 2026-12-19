@@ -18,9 +18,10 @@ import (
 // the moment the deck's USB identity changes.
 
 const (
-	// stuckSetupFailures is how many device setups in a row must fail before
-	// the deck is treated as stuck. Transient write failures clear within a
-	// few one-second retries; a stuck deck fails every one of them.
+	// stuckSetupFailures is how many device setups in a row must fail on a
+	// transfer before the deck is treated as stuck. Transient write failures
+	// clear within a few one-second retries; a stuck deck fails every one of
+	// them.
 	stuckSetupFailures = 5
 	// statusHeartbeatInterval repeats an unchanged device status so the
 	// controller can tell a quiet client from a dead one.
@@ -107,29 +108,79 @@ type statusReporter struct {
 	report    reportStatusFunc
 	heartbeat time.Duration
 
-	attempted   string
+	// attempted is the status last offered to the controller, and attemptedAt
+	// when. delivered is the device state the controller last accepted; it
+	// differs from attempted.Device while the controller has not heard the
+	// current status.
+	attempted   deviceStatus
 	attemptedAt time.Time
+	delivered   string
 	failing     bool
 }
 
+// update offers a status to the controller unless the same device state was
+// already offered within the heartbeat.
 func (r *statusReporter) update(ctx context.Context, status deviceStatus) {
 	if r.report == nil {
 		return
 	}
-	if status.Device == r.attempted && time.Since(r.attemptedAt) < r.heartbeat {
+	if status.Device == r.attempted.Device && time.Since(r.attemptedAt) < r.heartbeat {
 		return
 	}
-	r.attempted, r.attemptedAt = status.Device, time.Now()
+	r.send(ctx, status)
+}
+
+// send makes one delivery attempt and reports whether the controller
+// accepted it.
+func (r *statusReporter) send(ctx context.Context, status deviceStatus) bool {
+	r.attempted, r.attemptedAt = status, time.Now()
 	if err := r.report(ctx, status); err != nil {
 		if !r.failing && ctx.Err() == nil {
 			log.Printf("device status report error=%q", err)
 			r.failing = true
 		}
-		return
+		return false
 	}
+	r.delivered = status.Device
 	if r.failing {
 		log.Printf("device status report accepted device=%s", status.Device)
 		r.failing = false
+	}
+	return true
+}
+
+// redeliver offers the last status again, once per heartbeat, for as long as
+// the controller has not accepted it. It is for a state the caller reports
+// only once: without it a controller that was down at that moment would never
+// hear of the change. It does nothing when the controller is up to date. The
+// returned stop function ends the retries and waits for them; the reporter
+// must not be used by anyone else until it returns.
+func (r *statusReporter) redeliver(ctx context.Context) (stop func()) {
+	if r.report == nil || r.attempted.Device == "" || r.delivered == r.attempted.Device {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			// Timed from the last attempt, so a connection that keeps
+			// dropping cannot postpone the retry forever.
+			wait := time.NewTimer(time.Until(r.attemptedAt.Add(r.heartbeat)))
+			select {
+			case <-ctx.Done():
+				wait.Stop()
+				return
+			case <-wait.C:
+			}
+			if r.send(ctx, r.attempted) {
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 

@@ -15,7 +15,24 @@ var (
 	ErrTimeout = errors.New("streamdeck input read timeout")
 	// ErrClosed means an operation was attempted on a closed Device.
 	ErrClosed = errors.New("streamdeck device is closed")
+	// ErrIO matches an error from the HID transport: the request was valid
+	// and the device, or the host's HID stack, did not complete it. An error
+	// raised while validating or encoding a request does not match it, so a
+	// caller can tell a deck that rejects writes from a request it must fix.
+	ErrIO = errors.New("streamdeck device I/O failed")
 )
+
+// ioError marks an error as a transport failure without changing its text.
+type ioError struct{ err error }
+
+func (e *ioError) Error() string        { return e.err.Error() }
+func (e *ioError) Unwrap() error        { return e.err }
+func (e *ioError) Is(target error) bool { return target == ErrIO }
+
+// ioFailure formats an error that matches ErrIO.
+func ioFailure(format string, args ...any) error {
+	return &ioError{err: fmt.Errorf(format, args...)}
+}
 
 // Device is the common interface implemented by every supported Stream Deck.
 type Device interface {
@@ -176,7 +193,7 @@ func (h *hidHandle) info() (DeviceInfo, error) {
 	}
 	info, err := h.device.GetDeviceInfo()
 	if err != nil {
-		return DeviceInfo{}, fmt.Errorf("get %s device info: %w", h.model, err)
+		return DeviceInfo{}, ioFailure("get %s device info: %w", h.model, err)
 	}
 	return deviceInfo(info), nil
 }
@@ -228,10 +245,10 @@ func (h *hidHandle) readReport(reportSize int, timeout time.Duration) ([]byte, e
 		if errors.Is(err, hid.ErrTimeout) {
 			return nil, ErrTimeout
 		}
-		return nil, fmt.Errorf("read %s input: %w", h.model, err)
+		return nil, ioFailure("read %s input: %w", h.model, err)
 	}
 	if n <= 0 || n > len(report) {
-		return nil, fmt.Errorf("invalid HID read length %d", n)
+		return nil, ioFailure("invalid HID read length %d", n)
 	}
 	return report[:n], nil
 }
@@ -247,10 +264,10 @@ func (h *hidHandle) writeReports(name string, target int, reports [][]byte) erro
 	for chunkIndex, report := range reports {
 		n, err := h.device.Write(report)
 		if err != nil {
-			return fmt.Errorf("write %s %d image chunk %d: %w", name, target, chunkIndex, err)
+			return ioFailure("write %s %d image chunk %d: %w", name, target, chunkIndex, err)
 		}
 		if n != len(report) {
-			return fmt.Errorf(
+			return ioFailure(
 				"write %s %d image chunk %d: wrote %d bytes, want %d",
 				name,
 				target,
@@ -273,10 +290,10 @@ func (h *hidHandle) sendFeatureReport(name string, report []byte) error {
 	}
 	n, err := h.device.SendFeatureReport(report)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return ioFailure("%s: %w", name, err)
 	}
 	if n != len(report) {
-		return fmt.Errorf("%s: wrote %d bytes, want %d", name, n, len(report))
+		return ioFailure("%s: wrote %d bytes, want %d", name, n, len(report))
 	}
 	return nil
 }
@@ -294,10 +311,10 @@ func (h *hidHandle) getFeatureReport(name string, report []byte) ([]byte, error)
 	}
 	n, err := h.device.GetFeatureReport(report)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		return nil, ioFailure("%s: %w", name, err)
 	}
 	if n <= 0 || n > len(report) {
-		return nil, fmt.Errorf("%s: invalid feature read length %d", name, n)
+		return nil, ioFailure("%s: invalid feature read length %d", name, n)
 	}
 	return report[:n], nil
 }

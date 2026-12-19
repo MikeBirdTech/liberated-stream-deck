@@ -87,6 +87,11 @@ identifies the connected model.
 - `OpenModel(model)` opens an explicit model.
 - `OpenAny()` tries the Plus first, then the Mini.
 
+An error from a failed HID transfer matches `streamdeck.ErrIO` under
+`errors.Is`. An error raised before anything is sent (a value out of range, an
+image of the wrong size, a closed handle) does not, so a caller can tell a
+deck that rejects writes from a request it has to correct.
+
 The concrete Plus `Deck` type still exposes `SetTouchStripImage` and
 `SetLCDImage` (documented output command `0x08`, 800x480 JPEG, display-only).
 `SetPartialWindowImage(x, y, img)` (documented output command `0x0C`) uploads
@@ -228,6 +233,8 @@ when the variable is set at install time.
   on the tested Plus firmware (verified 2026-08-10); the image shown at
   power-on is whatever device flash contains, only written by the official
   Elgato software.
+- `presentation.brightness` sets the backlight from 1 through 100. Zero or an
+  absent value keeps the current level, and a value above 100 is held at 100.
 - revision < 2, or a missing bridge section, keeps the classic rev-1 local
   demo behavior.
 - If the endpoint is unreachable, times out, or returns an unreadable body,
@@ -259,7 +266,10 @@ currently do with the deck: `POST <controller>/status` with a JSON body.
 ```
 
 - `connected`: a deck is open and painted. Sent once per connection; the
-  periodic GET is the heartbeat from then on.
+  periodic GET is the heartbeat from then on. If the controller does not
+  accept it, it is sent again every 10 seconds until it does, so a controller
+  that was down when the deck recovered does not keep an old `stuck` or
+  `unavailable`.
 - `unavailable`: no supported deck could be opened. `detail` carries the open
   error. Repeated every 10 seconds.
 - `stuck`: the deck opens but keeps rejecting writes. `detail` is the last
@@ -288,6 +298,14 @@ a single probe. Later rests in the same episode last 6, 12, and then 15
 minutes. While resting it watches USB enumeration only, so unplugging and
 replugging the deck (or power-cycling its hub port) ends the rest at once and
 the deck is restored as on any reconnect.
+
+A setup is brightness, the touch strip, and the first frame of every key. In
+bridge mode the keys are written by the key scheduler, and setup waits for
+them, so a deck that accepts brightness but rejects key images is caught as
+well and is not reported as `connected`. Only a setup that failed on a
+transfer to the deck counts toward the five. One that failed before anything
+was sent is retried once per second and never rests the deck, because resting
+cannot fix it.
 
 Whether resting alone lets a stuck deck recover is not established; the
 unplug/replug is the recovery known to work.

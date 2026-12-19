@@ -257,3 +257,39 @@ func TestSchedulerConcurrentCallersAreRaceFree(t *testing.T) {
 	wg.Wait()
 	waitFor(t, "writes", func() bool { return len(rec.snapshot()) > 0 })
 }
+
+func TestSchedulerPaintedTracksFirstWritesPerConnection(t *testing.T) {
+	s := New(Options{MinInterval: time.Millisecond})
+	t.Cleanup(s.Close)
+	s.SetProgram(0, Program{Revision: "a", Rest: frame(1)})
+	s.SetProgram(1, Program{Revision: "b", Rest: frame(2)})
+	if s.Painted() {
+		t.Fatal("painted while detached")
+	}
+
+	// The second key's write is held, so only one key is on the device.
+	rec := &safeRecorder{}
+	release := make(chan struct{})
+	calls := 0
+	rec.onCall = func() {
+		if calls++; calls == 2 {
+			<-release
+		}
+	}
+	s.Attach(rec)
+	waitFor(t, "first key write", func() bool { return len(rec.snapshot()) == 1 })
+	if s.Painted() {
+		t.Fatal("painted with one of two keys written")
+	}
+	close(release)
+	waitFor(t, "every key painted", s.Painted)
+
+	// A new connection starts with nothing on the device.
+	s.Detach()
+	failing := &safeRecorder{fail: errors.New("I/O Timeout")}
+	s.Attach(failing)
+	time.Sleep(20 * time.Millisecond)
+	if s.Painted() {
+		t.Fatal("painted on a connection whose writes all fail")
+	}
+}
