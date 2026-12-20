@@ -36,6 +36,9 @@ Shared features:
 - direct USB HID discovery, input, and output
 - model-aware enumeration and automatic Plus-first connection
 - generated native-size key images
+- near-lossless image output: native-size images are never resampled, the
+  Plus JPEG encode keeps color at full resolution at quality 100, and the Mini
+  BMP is lossless (see [docs/image-fidelity.md](docs/image-fidelity.md))
 - brightness control from 0 through 100 percent
 - first key presses delivered immediately after startup
 - immediate, local press feedback on every LCD key in bridge mode (cached
@@ -115,6 +118,14 @@ frame must survive a power cycle. `UploadBootImage` remains as a deprecated
 compatibility wrapper that scales its input. Key, dial, and encoder indexes in
 the library are zero-based physical indexes.
 
+Every Plus image upload is encoded as a baseline JPEG at
+`streamdeck.ImageJPEGQuality` (100) with unsubsampled color, by the encoder
+in `internal/streamdeck/jpeg.go`; the standard library encoder is not used
+because it always halves color resolution. `ScaleImage` returns a source that
+already has the requested size unchanged and resamples any other with a
+Catmull-Rom filter. What that means for the pixels, measured, is in
+[docs/image-fidelity.md](docs/image-fidelity.md).
+
 ## Demo
 
 Connect either supported deck and run:
@@ -191,13 +202,17 @@ when the variable is set at install time.
   keys inside an ack's `state`) may carry an optional `image` object: a
   server-rendered raster frame as base64 PNG/JPEG (`data_b64`), a
   `revision` content digest, and an informational `mime_type`. The deck
-  decodes the payload, scales it to the native key size, caches the decoded
-  frame by `revision`, and paints it verbatim - it never interprets the
-  pixels. If the image is absent or fails to decode, the key falls back to
+  decodes the payload, resamples it to the native key size only if it is not
+  already that size, caches the decoded frame by `revision`, and paints it
+  verbatim - it never interprets the pixels. Send PNG at the exact native
+  size for the best result; [docs/image-fidelity.md](docs/image-fidelity.md)
+  is the reference for sizes, formats, and what is lost on the way to the
+  screen. If the image is absent or fails to decode, the key falls back to
   the label/bg/fg rendering, so older or image-unaware controllers and
   payloads keep working unchanged.
 - The `strip` object may carry the same optional `image` shape. A valid
-  base64 PNG/JPEG is scaled to exactly 800x100 and becomes the complete visual
+  base64 PNG/JPEG is used as is when it is exactly 800x100, is resampled to
+  that size otherwise, and becomes the complete visual
   authority: no locally rendered title, lines, counters, event text, page dots,
   or decorations are added. Missing or invalid images retain the title/lines
   renderer as a backward-compatible fallback. The shape is accepted from both
@@ -224,7 +239,10 @@ when the variable is set at install time.
   the undocumented boot-frame channel (command `0x09`, target `0x05`, JPEG,
   chunk index before chunk size in the header) reverse-engineered from the
   official app on 2026-08-10; unlike the documented image commands the result
-  survives power-off. Only a revision change triggers an upload.
+  survives power-off. Only a revision change triggers an upload. An exact
+  800x480 source is not resampled, and the frame is stored at full JPEG
+  quality unless that would exceed 256 KiB (see
+  [docs/image-fidelity.md](docs/image-fidelity.md)).
 - The optional `background` object defines full-key idle frames (same
   label/bg/fg shape as `key`, one entry per index). Keys outside the active
   key render these frames instead of quiet paper, and a clean shutdown
@@ -501,7 +519,8 @@ go build ./...
 
 The tests cover both model routes, Mini snapshot transitions and invalid state
 bytes, exact Mini image and brightness report bytes, Mini BMP orientation and
-bounds, existing Plus input/output behavior, short HID writes, complete UI
+bounds, the Plus JPEG encoder (full-resolution color, near-lossless decode,
+standard tables), existing Plus input/output behavior, short HID writes, complete UI
 restoration, reconnect sequencing, cancellation, rendering, idempotent close
 behavior, and strict offline validation of the static Plus firmware-capture
 framing, plus exact report tests for the three fixed command-`0x05` hardware

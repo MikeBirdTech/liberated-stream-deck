@@ -41,7 +41,7 @@ func Depress(src image.Image) image.Image {
 	if inner.Dx() <= 0 || inner.Dy() <= 0 {
 		return dst
 	}
-	draw.ApproxBiLinear.Scale(dst, inner, src, bounds, draw.Src, nil)
+	draw.CatmullRom.Scale(dst, inner, src, bounds, draw.Src, nil)
 	for y := inner.Min.Y; y < inner.Max.Y; y++ {
 		for x := inner.Min.X; x < inner.Max.X; x++ {
 			offset := dst.PixOffset(x, y)

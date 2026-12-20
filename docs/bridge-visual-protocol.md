@@ -109,8 +109,11 @@ Field reference:
 | `generation` | int64 | Optional monotonic payload order (see §2.3). |
 
 Image objects are unchanged: `revision`, informational `mime_type`, and
-base64 PNG or JPEG in `data_b64`. Frames are scaled to the native key size
-(Plus 120×120, Mini 80×80); render at native size to avoid scaling.
+base64 PNG or JPEG in `data_b64`. A frame at the native key size (Plus
+120×120, Mini 80×80) is shown pixel for pixel; any other size is resampled to
+it. Send opaque PNG at native size: [image-fidelity.md](image-fidelity.md)
+covers every surface's size, the preferred format, and how close the screen
+gets to the source.
 
 ## 2. Precedence and fallback
 

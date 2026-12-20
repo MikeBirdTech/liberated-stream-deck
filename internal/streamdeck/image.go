@@ -1,13 +1,9 @@
 package streamdeck
 
 import (
-	"bytes"
 	"fmt"
 	"image"
-	"image/jpeg"
 )
-
-const imageJPEGQuality = 90
 
 func encodeKeyJPEG(img image.Image) ([]byte, error) {
 	return encodeExactJPEG("key", img, KeyImageWidth, KeyImageHeight)
@@ -32,11 +28,11 @@ func encodePartialWindowJPEG(img image.Image) ([]byte, error) {
 		return nil, fmt.Errorf("partial-window image has empty bounds %v", bounds)
 	}
 
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: imageJPEGQuality}); err != nil {
+	encoded, err := encodeJPEG(img, ImageJPEGQuality)
+	if err != nil {
 		return nil, fmt.Errorf("encode partial-window image as JPEG: %w", err)
 	}
-	return encoded.Bytes(), nil
+	return encoded, nil
 }
 
 func encodeExactJPEG(name string, img image.Image, width, height int) ([]byte, error) {
@@ -55,9 +51,9 @@ func encodeExactJPEG(name string, img image.Image, width, height int) ([]byte, e
 		)
 	}
 
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: imageJPEGQuality}); err != nil {
+	encoded, err := encodeJPEG(img, ImageJPEGQuality)
+	if err != nil {
 		return nil, fmt.Errorf("encode %s image as JPEG: %w", name, err)
 	}
-	return encoded.Bytes(), nil
+	return encoded, nil
 }
