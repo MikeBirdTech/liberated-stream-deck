@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +37,9 @@ const (
 	keyFrameCacheLimit = 512
 	// maxWireKeyIndex bounds the per-index wire key maps.
 	maxWireKeyIndex = 32
+	// keyPaintPoll is how often setup checks whether the scheduler has
+	// painted every key of a freshly attached deck.
+	keyPaintPoll = 2 * time.Millisecond
 )
 
 // keyFrameCache holds decoded, native-size key frames keyed by wire revision.
@@ -84,6 +88,38 @@ func (s *demoState) visuals() *visual.Scheduler {
 		})
 	}
 	return s.keyVisuals
+}
+
+// attachVisuals binds the key scheduler to a freshly opened deck. A write
+// error left over from the previous connection is dropped first, so it is not
+// held against this one.
+func (s *demoState) attachVisuals(deck demoDeck) {
+	sched := s.visuals()
+	select {
+	case <-s.keyVisualErrors:
+	default:
+	}
+	sched.Attach(deck)
+}
+
+// awaitKeysPainted blocks until the scheduler has written every key of the
+// attached deck, or returns the first write error if one arrives before that.
+// Bridge-mode key writes are asynchronous, so without this wait a deck that
+// rejects them would pass setup and be reported as connected.
+func (s *demoState) awaitKeysPainted(ctx context.Context) error {
+	sched := s.visuals()
+	poll := time.NewTicker(keyPaintPoll)
+	defer poll.Stop()
+	for !sched.Painted() {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-s.keyVisualErrors:
+			return err
+		case <-poll.C:
+		}
+	}
+	return nil
 }
 
 // closeVisuals stops the scheduler goroutine (idempotent, nil-safe).

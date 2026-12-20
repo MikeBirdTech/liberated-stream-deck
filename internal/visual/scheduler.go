@@ -49,7 +49,8 @@ type Options struct {
 	// Depress. Returning nil suppresses the fallback.
 	PressFallback func(image.Image) image.Image
 	// OnWriteError is called (outside the scheduler lock) after a failed
-	// hardware write. The key is retried after FailureDelay.
+	// hardware write. The key is retried after FailureDelay. It must not call
+	// Detach or Close, which wait for it to return.
 	OnWriteError func(key int, err error)
 	// Now overrides the clock (tests).
 	Now func() time.Time
@@ -160,7 +161,8 @@ func (s *Scheduler) Attach(w Writer) {
 }
 
 // Detach stops writes (for example before closing the device). It returns
-// once no write is in flight. Programs are retained for the next Attach.
+// once no write is in flight and any error from that write has been passed to
+// OnWriteError. Programs are retained for the next Attach.
 func (s *Scheduler) Detach() {
 	s.mu.Lock()
 	s.engine.detach()
@@ -192,6 +194,16 @@ func (s *Scheduler) Displayed(key int) image.Image {
 		return ks.displayed
 	}
 	return nil
+}
+
+// Painted reports whether every key that has a program has had a frame
+// written since the last Attach. It is false while detached. A caller that
+// has just attached a device uses it to learn when the device shows the whole
+// board; a write that fails first is reported through OnWriteError.
+func (s *Scheduler) Painted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.engine.painted()
 }
 
 // Pressed reports whether a press overlay is active on a key.
@@ -237,13 +249,17 @@ func (s *Scheduler) run() {
 			err := writer.SetKeyImage(op.key, op.img)
 
 			s.mu.Lock()
-			s.inflight = false
 			s.engine.commit(op, s.now(), err)
-			s.cond.Broadcast()
 			s.mu.Unlock()
 			if err != nil && s.onError != nil {
 				s.onError(op.key, err)
 			}
+			// The write stays in flight until its error is reported, so no
+			// error from this connection can surface after Detach returns.
+			s.mu.Lock()
+			s.inflight = false
+			s.cond.Broadcast()
+			s.mu.Unlock()
 			continue
 		}
 		s.mu.Unlock()

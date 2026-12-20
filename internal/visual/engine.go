@@ -390,6 +390,20 @@ func (e *engine) detach() {
 	e.writer = nil
 }
 
+// painted reports whether every key with a program has been written at least
+// once on the current connection.
+func (e *engine) painted() bool {
+	if e.writer == nil {
+		return false
+	}
+	for _, ks := range e.keys {
+		if ks.base != nil && ks.displayed == nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *engine) sortedKeys() []int {
 	indexes := make([]int, 0, len(e.keys))
 	for index := range e.keys {
