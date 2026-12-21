@@ -69,6 +69,7 @@ For each row, press once, observe the key toggle, then release.
 | PLUS-K6 | Press/release key 6. | `input key key=6 pressed=true` then `input key key=6 pressed=false`; key 6 changes ON/OFF. | Same variation as PLUS-K1; wrong index is a failure. |
 | PLUS-K7 | Press/release key 7. | `input key key=7 pressed=true` then `input key key=7 pressed=false`; key 7 changes ON/OFF. | Same variation as PLUS-K1; wrong index is a failure. |
 | PLUS-K8 | Press/release key 8. | `input key key=8 pressed=true` then `input key key=8 pressed=false`; key 8 changes ON/OFF. | Same variation as PLUS-K1; wrong index is a failure. |
+| PLUS-FIDELITY | With the demo showing, look closely at all eight keys and the whole strip. Then run the bridge against a controller that sends native-size PNG frames, if one is available, and compare each key with its source image. | Every key and the strip show a complete, correctly colored image. Text and line edges are crisp, flat areas are even, and colored shapes have a clean edge with no blurred or discolored fringe. | Slight softness from the panel itself is acceptable. A blank, black, garbled, blocky, or wrongly colored key or strip means the firmware did not accept the image encoding (JPEG quality 100 with unsubsampled color, see [image-fidelity.md](image-fidelity.md)); that is a failure, and it must be reported before the revision is used. |
 
 ### Four dial rotations and buttons
 
@@ -212,6 +213,7 @@ observed PID, or a short reason in Notes.
 | PLUS-K6 | [ ] | [ ] | [ ] | |
 | PLUS-K7 | [ ] | [ ] | [ ] | |
 | PLUS-K8 | [ ] | [ ] | [ ] | |
+| PLUS-FIDELITY | [ ] | [ ] | [ ] | |
 | PLUS-D1-ROTATE | [ ] | [ ] | [ ] | |
 | PLUS-D2-ROTATE | [ ] | [ ] | [ ] | |
 | PLUS-D3-ROTATE | [ ] | [ ] | [ ] | |

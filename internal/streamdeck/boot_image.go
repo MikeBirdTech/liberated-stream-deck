@@ -1,11 +1,9 @@
 package streamdeck
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"image"
-	"image/jpeg"
 
 	"golang.org/x/image/draw"
 )
@@ -27,6 +25,19 @@ const (
 	// Deprecated: use StandbyImageWidth and StandbyImageHeight.
 	BootImageWidth  = StandbyImageWidth
 	BootImageHeight = StandbyImageHeight
+
+	// standbyJPEGLimit caps the size of the standby JPEG, the one image the
+	// device keeps in flash. It is a precaution, not a measured firmware
+	// limit: this project has not tested a larger frame on that store, and
+	// a frame of flat artwork is well inside it at full quality. Only a
+	// frame that would exceed it (a detailed photograph) is encoded at a
+	// lower quality.
+	standbyJPEGLimit = 256 << 10
+
+	// standbyJPEGQualityStep and standbyJPEGQualityFloor describe how the
+	// quality of an oversized standby frame is lowered until it fits.
+	standbyJPEGQualityStep  = 5
+	standbyJPEGQualityFloor = 5
 )
 
 // SetStandbyImage persists the exact-size image a Stream Deck Plus displays
@@ -63,15 +74,34 @@ func (d *Deck) UploadBootImage(img image.Image) error {
 }
 
 func (d *Deck) uploadStandbyImage(img image.Image) error {
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 92}); err != nil {
-		return fmt.Errorf("encode standby JPEG: %w", err)
+	encoded, err := encodeStandbyJPEG(img)
+	if err != nil {
+		return err
 	}
-	reports, err := buildBootImageReports(encoded.Bytes())
+	reports, err := buildBootImageReports(encoded)
 	if err != nil {
 		return err
 	}
 	return d.writeImageReports("standby image", int(bootImageTarget), reports)
+}
+
+// encodeStandbyJPEG encodes the standby frame at the highest quality whose
+// JPEG fits standbyJPEGLimit, starting from ImageJPEGQuality. A frame that
+// does not fit even at standbyJPEGQualityFloor is refused, so nothing larger
+// than the limit is written to the device.
+func encodeStandbyJPEG(img image.Image) ([]byte, error) {
+	for quality := ImageJPEGQuality; ; quality -= standbyJPEGQualityStep {
+		encoded, err := encodeJPEG(img, quality)
+		if err != nil {
+			return nil, fmt.Errorf("encode standby JPEG: %w", err)
+		}
+		if len(encoded) <= standbyJPEGLimit {
+			return encoded, nil
+		}
+		if quality-standbyJPEGQualityStep < standbyJPEGQualityFloor {
+			return nil, fmt.Errorf("standby JPEG is %d bytes at quality %d, over the %d byte limit", len(encoded), quality, standbyJPEGLimit)
+		}
+	}
 }
 
 // buildBootImageReports chunks a JPEG into 1024-byte output reports for the
@@ -102,14 +132,31 @@ func buildBootImageReports(encodedJPEG []byte) ([][]byte, error) {
 	return reports, nil
 }
 
-// ScaleImage scales src to width x height, keeping the result opaque with
-// RGB colors. Sources that already match are returned unchanged.
+// ScaleImage scales src to exactly width x height. A source that already
+// has that size is returned unchanged, so its pixels reach the device
+// without being resampled; that is the only way to control every pixel.
+//
+// Any other size is resampled with a Catmull-Rom filter, which averages the
+// source pixels behind each output pixel when shrinking instead of skipping
+// them. The source is stretched to fit: its aspect ratio is not preserved.
+//
+// The filter works in a buffer of 32 bytes for every output column of every
+// source row. A source tall enough to need more than scaleScratchLimit is
+// resampled with the coarser bilinear approximation, which has no buffer.
 func ScaleImage(src image.Image, width, height int) image.Image {
 	bounds := src.Bounds()
 	if bounds.Dx() == width && bounds.Dy() == height {
 		return src
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
+	var scaler draw.Scaler = draw.CatmullRom
+	if int64(width)*int64(bounds.Dy())*32 > scaleScratchLimit {
+		scaler = draw.ApproxBiLinear
+	}
+	scaler.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 	return dst
 }
+
+// scaleScratchLimit is the most working memory ScaleImage lets the
+// Catmull-Rom filter use for one image.
+const scaleScratchLimit = 128 << 20

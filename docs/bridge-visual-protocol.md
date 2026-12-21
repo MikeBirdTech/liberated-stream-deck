@@ -1,6 +1,6 @@
 # Bridge key visuals: `keys[]`, press feedback, and animation
 
-This is the additive revision-3 contract between a controller (Hestia) and the
+This is the additive revision-3 contract between a controller and the
 `deckdemo` bridge for LCD keys. It extends the remote-presentation protocol
 described in the README without changing any existing field. Everything here
 is optional: a revision-2/3 controller that sends only `key`, `background`,
@@ -109,8 +109,11 @@ Field reference:
 | `generation` | int64 | Optional monotonic payload order (see §2.3). |
 
 Image objects are unchanged: `revision`, informational `mime_type`, and
-base64 PNG or JPEG in `data_b64`. Frames are scaled to the native key size
-(Plus 120×120, Mini 80×80); render at native size to avoid scaling.
+base64 PNG or JPEG in `data_b64`. A frame at the native key size (Plus
+120×120, Mini 80×80) is shown pixel for pixel; any other size is resampled to
+it. Send opaque PNG at native size: [image-fidelity.md](image-fidelity.md)
+covers every surface's size, the preferred format, and how close the screen
+gets to the source.
 
 ## 2. Precedence and fallback
 
@@ -237,7 +240,7 @@ multi-key animation has not yet been soak-tested on hardware.
   behavior change except that presses now get the bridge's generic depression
   feedback and that unchanged polls no longer rewrite the active key.
 - Old bridges (before this contract) ignore `keys[]`, `visual`, `sub`, and
-  `generation`; Hestia should keep sending `key` and `background` so they stay
+  `generation`; the controller should keep sending `key` and `background` so they stay
   correct.
 - Controllers must not depend on a press frame being shown for a fixed time
   longer than `min_visible_ms`; the bridge may hold it longer while pacing.
@@ -363,7 +366,7 @@ revision arrives.
 }
 ```
 
-After the 1.14 s play the key returns to `cleanup-rest-3`. Hestia typically
+After the 1.14 s play the key returns to `cleanup-rest-3`. The controller typically
 follows with `cleanup-idle-45` (the 6.1 shape) on the next poll.
 
 ### 6.6 Error completion
@@ -392,7 +395,7 @@ follows with `cleanup-idle-45` (the 6.1 shape) on the next poll.
 ```
 
 `visual.rest` overrides `image` so the key stays on the error frame (EMBER)
-after the shake until Hestia issues the next revision.
+after the shake until the controller issues the next revision.
 
 ### 6.7 Full `keys[]` acknowledgement updating a nonzero key
 
@@ -422,7 +425,7 @@ after the shake until Hestia issues the next revision.
 Only key 2 changed revision, so only key 2 is written; key 0 is untouched
 even though the legacy `key` names it.
 
-## 7. Hestia implementation checklist
+## 7. Controller implementation checklist
 
 1. **GET returns every key's press feedback up front.** Put `visual.press`
    (or rely on the generic depression) on every `keys[]` entry in the normal
