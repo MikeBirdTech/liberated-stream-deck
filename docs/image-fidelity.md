@@ -33,8 +33,11 @@ detail. It is shrunk to the native size.
 2. **Size.** An image that already has the native size is passed on
    unchanged: no resampling, no filtering. Any other size is resampled to the
    native size with a Catmull-Rom filter and **stretched to fit**, so a
-   different aspect ratio is distorted, not cropped or letterboxed. Strip
-   patches are never resized; their own dimensions are the patch size.
+   different aspect ratio is distorted, not cropped or letterboxed. A source
+   so tall that the filter would need more than 128 MiB of working memory
+   (about 5,000 rows for an 800-pixel-wide target) is resampled with a
+   coarser bilinear approximation instead. Strip patches are never resized;
+   their own dimensions are the patch size.
 3. **Encode.**
    - Plus: one baseline JPEG at quality 100 with color stored at full
      resolution (4:4:4).
@@ -141,9 +144,10 @@ larger writes are where it would first show, as frames coalescing sooner (see
 
 The standby frame is the one image the device stores in flash. It is encoded
 at quality 100 like everything else, unless that JPEG would be larger than
-256 KiB; then the quality is lowered in steps of 5 (to no less than 50) until
-it fits. Flat artwork is well below the cap (98 kB above) and is not
-affected; a detailed photograph is stored at a lower quality.
+256 KiB; then the quality is lowered in steps of 5 until it fits. Flat
+artwork is well below the cap (98 kB above) and is not affected; a detailed
+photograph is stored at a lower quality. A frame that fits at no quality is
+refused, so nothing larger than the cap is written.
 
 The cap is a precaution, not a measured firmware limit. This project has not
 tested a larger frame on that store, and it is the one place a mistake would
@@ -173,6 +177,7 @@ uses the image's own bounds. All of them encode with
 `streamdeck.ImageJPEGQuality` (100) on the Plus.
 
 `streamdeck.ScaleImage(src, width, height)` is the resampler from step 2: it
-returns `src` itself when the size already matches and a Catmull-Rom
-resampled, stretched copy otherwise. `UploadBootImage` (deprecated) and the
+returns `src` itself when the size already matches and a resampled,
+stretched copy otherwise, with the filter step 2 describes. `UploadBootImage`
+(deprecated) and the
 `deckboot` image flags call it for you.

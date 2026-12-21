@@ -37,7 +37,7 @@ const (
 	// standbyJPEGQualityStep and standbyJPEGQualityFloor describe how the
 	// quality of an oversized standby frame is lowered until it fits.
 	standbyJPEGQualityStep  = 5
-	standbyJPEGQualityFloor = 50
+	standbyJPEGQualityFloor = 5
 )
 
 // SetStandbyImage persists the exact-size image a Stream Deck Plus displays
@@ -86,15 +86,20 @@ func (d *Deck) uploadStandbyImage(img image.Image) error {
 }
 
 // encodeStandbyJPEG encodes the standby frame at the highest quality whose
-// JPEG fits standbyJPEGLimit, starting from ImageJPEGQuality.
+// JPEG fits standbyJPEGLimit, starting from ImageJPEGQuality. A frame that
+// does not fit even at standbyJPEGQualityFloor is refused, so nothing larger
+// than the limit is written to the device.
 func encodeStandbyJPEG(img image.Image) ([]byte, error) {
 	for quality := ImageJPEGQuality; ; quality -= standbyJPEGQualityStep {
 		encoded, err := encodeJPEG(img, quality)
 		if err != nil {
 			return nil, fmt.Errorf("encode standby JPEG: %w", err)
 		}
-		if len(encoded) <= standbyJPEGLimit || quality-standbyJPEGQualityStep < standbyJPEGQualityFloor {
+		if len(encoded) <= standbyJPEGLimit {
 			return encoded, nil
+		}
+		if quality-standbyJPEGQualityStep < standbyJPEGQualityFloor {
+			return nil, fmt.Errorf("standby JPEG is %d bytes at quality %d, over the %d byte limit", len(encoded), quality, standbyJPEGLimit)
 		}
 	}
 }
@@ -134,12 +139,24 @@ func buildBootImageReports(encodedJPEG []byte) ([][]byte, error) {
 // Any other size is resampled with a Catmull-Rom filter, which averages the
 // source pixels behind each output pixel when shrinking instead of skipping
 // them. The source is stretched to fit: its aspect ratio is not preserved.
+//
+// The filter works in a buffer of 32 bytes for every output column of every
+// source row. A source tall enough to need more than scaleScratchLimit is
+// resampled with the coarser bilinear approximation, which has no buffer.
 func ScaleImage(src image.Image, width, height int) image.Image {
 	bounds := src.Bounds()
 	if bounds.Dx() == width && bounds.Dy() == height {
 		return src
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
+	var scaler draw.Scaler = draw.CatmullRom
+	if int64(width)*int64(bounds.Dy())*32 > scaleScratchLimit {
+		scaler = draw.ApproxBiLinear
+	}
+	scaler.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 	return dst
 }
+
+// scaleScratchLimit is the most working memory ScaleImage lets the
+// Catmull-Rom filter use for one image.
+const scaleScratchLimit = 128 << 20

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"runtime"
 	"testing"
 )
 
@@ -145,6 +146,19 @@ func TestScaleImageAveragesWhenShrinking(t *testing.T) {
 	}
 }
 
+// The Catmull-Rom filter would need a 488 MiB buffer for 800 output columns
+// of 20000 source rows.
+func TestScaleImageBoundsItsMemoryForATallSource(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 8, 20000))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	ScaleImage(src, StandbyImageWidth, StandbyImageHeight)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 16<<20 {
+		t.Fatalf("scaling a tall source allocated %d MiB, want under 16", allocated>>20)
+	}
+}
+
 func TestStandbyJPEGUsesFullQualityWhenItFits(t *testing.T) {
 	encoded, err := encodeStandbyJPEG(paperArtwork(StandbyImageWidth, StandbyImageHeight))
 	if err != nil {
@@ -199,18 +213,14 @@ func TestStandbyJPEGLowersQualityOnlyToFitTheLimit(t *testing.T) {
 	}
 }
 
-func TestStandbyJPEGStopsAtTheQualityFloor(t *testing.T) {
-	img := noise(StandbyImageWidth, StandbyImageHeight)
-	encoded, err := encodeStandbyJPEG(img)
+// Pure noise is still over the limit at quality 50.
+func TestStandbyJPEGNeverExceedsTheLimit(t *testing.T) {
+	encoded, err := encodeStandbyJPEG(noise(StandbyImageWidth, StandbyImageHeight))
 	if err != nil {
 		t.Fatalf("encodeStandbyJPEG: %v", err)
 	}
-	floor, err := encodeJPEG(img, standbyJPEGQualityFloor)
-	if err != nil {
-		t.Fatalf("encodeJPEG: %v", err)
-	}
-	if !bytes.Equal(encoded, floor) {
-		t.Fatal("an image that never fits should be encoded at the quality floor")
+	if len(encoded) > standbyJPEGLimit {
+		t.Fatalf("standby JPEG is %d bytes, over the %d limit", len(encoded), standbyJPEGLimit)
 	}
 }
 

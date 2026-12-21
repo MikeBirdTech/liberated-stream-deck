@@ -123,7 +123,8 @@ Every Plus image upload is encoded as a baseline JPEG at
 in `internal/streamdeck/jpeg.go`; the standard library encoder is not used
 because it always halves color resolution. `ScaleImage` returns a source that
 already has the requested size unchanged and resamples any other with a
-Catmull-Rom filter. What that means for the pixels, measured, is in
+Catmull-Rom filter (a coarser one for a source too tall to filter in 128 MiB
+of memory). What that means for the pixels, measured, is in
 [docs/image-fidelity.md](docs/image-fidelity.md).
 
 ## Demo
